@@ -37,7 +37,7 @@ function buildShareText(status: 'won' | 'lost', dayIndex: number, elapsed: numbe
     lines.push('Did not solve');
   }
   lines.push('');
-  lines.push(`Play at ${window.location.origin}/projects/woku/`);
+  lines.push(`Play at ${window.location.origin}/`);
   return lines.join('\n');
 }
 

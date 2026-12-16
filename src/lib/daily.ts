@@ -13,11 +13,12 @@ function mulberry32(seed: number): () => number {
 }
 
 /** Days since RELEASE_DATE using local midnight */
-export function getDayIndex(): number {
+export function getDayIndex(now: Date = new Date()): number {
   const release = new Date(RELEASE_DATE + 'T00:00:00');
-  const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.max(0, Math.floor((today.getTime() - release.getTime()) / (1000 * 60 * 60 * 24)));
+  // Round, not floor: a span crossing a daylight saving change is 23 or 25 hours
+  // short of whole days, and flooring the 23-hour case repeats a puzzle.
+  return Math.max(0, Math.round((today.getTime() - release.getTime()) / (1000 * 60 * 60 * 24)));
 }
 
 /** Deterministic daily word from shuffled word list */
