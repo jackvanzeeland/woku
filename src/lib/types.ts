@@ -41,6 +41,8 @@ export interface GameState {
   gameStatus: 'idle' | 'playing' | 'won' | 'lost';
   startTime: number;
   elapsed: number;
+  /** Seconds played, without penalties */
+  baseElapsed?: number;
   notes: SymbolId[][][];
   notesMode: boolean;
   penalty: number;

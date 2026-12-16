@@ -4,9 +4,12 @@ import { GRID_SIZE, BOX_SIZE, MAX_GUESSES, GIVENS_MIN, GIVENS_MAX } from '../lib
 import { generatePuzzle } from '../engine/sudoku-generator';
 import { evaluateGuess } from '../engine/wordle';
 import { getDailyWord, getDailySeed, getDayIndex, createSeededRng } from '../lib/daily';
+import { recordResult, type DayResult } from '../lib/history';
 import words from '../../words.json';
 
 const STORAGE_KEY = 'woku-game-state';
+// One slot for archive play keeps today's saved game untouched while browsing old puzzles.
+const ARCHIVE_STORAGE_KEY = 'woku-archive-state';
 const MAX_UNDO = 50;
 
 // Pre-compute a Set for fast word validation
@@ -36,9 +39,9 @@ function createEmptyNotes(): SymbolId[][][] {
   );
 }
 
-function createNewGame(): GameState {
-  const word = getDailyWord();
-  const rng = createSeededRng(getDailySeed());
+function createNewGame(dayIndex: number): GameState {
+  const word = getDailyWord(dayIndex);
+  const rng = createSeededRng(getDailySeed(dayIndex));
   const targetGivens = GIVENS_MIN + Math.floor(rng() * (GIVENS_MAX - GIVENS_MIN + 1));
   const puzzle = generatePuzzle(word, targetGivens, rng);
   const playerGrid: (SymbolId | null)[][] = puzzle.grid.map((row) =>
@@ -57,7 +60,8 @@ function createNewGame(): GameState {
     penalty: 0,
     autoNotesActive: false,
     validationErrors: createEmptyValidationErrors(),
-    dayIndex: getDayIndex(),
+    dayIndex,
+    baseElapsed: 0,
   };
 }
 
@@ -205,7 +209,7 @@ function reducer(state: GameState, action: Action): GameState {
   switch (action.type) {
     case 'NEW_GAME':
       undoStack = [];
-      return createNewGame();
+      return createNewGame(state.dayIndex);
 
     case 'START_GAME':
       if (state.gameStatus !== 'idle') return state;
@@ -375,8 +379,9 @@ function reducer(state: GameState, action: Action): GameState {
 }
 
 /** Isolated timer hook — only re-renders the component that uses the returned value */
-function useTimer(gameStatus: string, startTime: number, penalty: number) {
-  const [elapsed, setElapsed] = useState(0);
+function useTimer(gameStatus: string, startTime: number, initialSeconds: number) {
+  // A finished game never ticks, so it has to start from its saved time.
+  const [elapsed, setElapsed] = useState(initialSeconds);
   const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
   const hiddenDurationRef = useRef(0);
   const hideStartRef = useRef(0);
@@ -417,51 +422,84 @@ function useTimer(gameStatus: string, startTime: number, penalty: number) {
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [gameStatus, startTime]);
 
-  return elapsed + penalty;
+  return elapsed;
 }
 
-function loadOrCreateGame(): GameState {
+function storageKeyFor(dayIndex: number): string {
+  return dayIndex === getDayIndex() ? STORAGE_KEY : ARCHIVE_STORAGE_KEY;
+}
+
+function loadOrCreateGame(dayIndex: number): GameState {
+  undoStack = [];
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = localStorage.getItem(storageKeyFor(dayIndex));
     if (saved) {
       const parsed = JSON.parse(saved) as GameState;
-      if (parsed.puzzle && parsed.dayIndex === getDayIndex()) {
+      if (parsed.puzzle && parsed.dayIndex === dayIndex) {
         if (!parsed.notes) parsed.notes = createEmptyNotes();
         if (parsed.notesMode === undefined) parsed.notesMode = false;
         if (parsed.penalty === undefined) parsed.penalty = 0;
         if (parsed.autoNotesActive === undefined) parsed.autoNotesActive = false;
         if (!parsed.validationErrors) parsed.validationErrors = createEmptyValidationErrors();
-        if (parsed.gameStatus === 'playing' && parsed.elapsed > 0) {
-          parsed.startTime = Date.now() - parsed.elapsed * 1000;
+        // Older saves stored elapsed with the penalty already added, which made a resumed game count it twice.
+        if (parsed.baseElapsed === undefined) parsed.baseElapsed = Math.max(0, (parsed.elapsed ?? 0) - parsed.penalty);
+        if (parsed.gameStatus === 'playing' && parsed.baseElapsed > 0) {
+          parsed.startTime = Date.now() - parsed.baseElapsed * 1000;
         }
         return parsed;
       }
     }
   } catch { /* ignore */ }
-  return createNewGame();
+  return createNewGame(dayIndex);
 }
 
-export function useGameState() {
-  const [state, dispatch] = useReducer(reducer, undefined, loadOrCreateGame);
+export function useGameState(dayIndex: number, isArchive: boolean) {
+  const [state, dispatch] = useReducer(reducer, dayIndex, loadOrCreateGame);
+  const storageKey = storageKeyFor(dayIndex);
 
   // Isolated timer — doesn't cause game state re-renders
-  const elapsed = useTimer(state.gameStatus, state.startTime, state.penalty);
+  const baseElapsed = useTimer(state.gameStatus, state.startTime, state.baseElapsed ?? 0);
+  const elapsed = baseElapsed + state.penalty;
 
   // Persist game state to localStorage on state change (not every timer tick)
-  const elapsedRef = useRef(elapsed);
-  elapsedRef.current = elapsed;
+  const baseElapsedRef = useRef(baseElapsed);
+  useEffect(() => {
+    baseElapsedRef.current = baseElapsed;
+  }, [baseElapsed]);
 
   useEffect(() => {
     if (state.puzzle) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, elapsed: elapsedRef.current }));
+      const base = baseElapsedRef.current;
+      localStorage.setItem(storageKey, JSON.stringify({ ...state, baseElapsed: base, elapsed: base + state.penalty }));
     }
-  }, [state]);
+  }, [state, storageKey]);
+
+  const finished = state.gameStatus === 'won' || state.gameStatus === 'lost';
+  const result = useMemo<DayResult | null>(
+    () => finished
+      ? {
+          status: state.gameStatus as 'won' | 'lost',
+          time: elapsed,
+          penalty: state.penalty,
+          guessed: state.guesses.length > 0,
+          archive: isArchive,
+        }
+      : null,
+    // Only the moment the game ends matters; later ticks can't change a finished time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [finished]
+  );
+
+  useEffect(() => {
+    if (result) recordResult(dayIndex, result);
+  }, [result, dayIndex]);
 
   // Save elapsed on visibility hidden and unmount
   useEffect(() => {
     const saveElapsed = () => {
       if (state.puzzle) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, elapsed: elapsedRef.current }));
+        const base = baseElapsedRef.current;
+        localStorage.setItem(storageKey, JSON.stringify({ ...state, baseElapsed: base, elapsed: base + state.penalty }));
       }
     };
     const onVisibility = () => { if (document.hidden) saveElapsed(); };
@@ -470,8 +508,7 @@ export function useGameState() {
       document.removeEventListener('visibilitychange', onVisibility);
       saveElapsed();
     };
-  }, [state]);
-
+  }, [state, storageKey]);
 
   // Memoize error checking on playerGrid reference
   const errors = useMemo(
@@ -528,6 +565,7 @@ export function useGameState() {
   return {
     state,
     elapsed,
+    result,
     errors,
     selectCell,
     deselectCell,

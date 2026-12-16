@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
+import { formatTime, type Stats } from '../lib/history';
+import { StatsRow } from './StatsModal';
 
 interface GameOverModalProps {
   status: 'won' | 'lost';
@@ -6,13 +8,11 @@ interface GameOverModalProps {
   elapsed: number;
   guessCount: number;
   dayIndex: number;
+  shareText: string;
+  /** Null for archive puzzles, which don't count toward stats */
+  stats: Stats | null;
+  isArchive: boolean;
   onClose: () => void;
-}
-
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
 function getSecondsUntilMidnight(): number {
@@ -29,19 +29,7 @@ function formatCountdown(totalSeconds: number): string {
   return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 }
 
-function buildShareText(status: 'won' | 'lost', dayIndex: number, elapsed: number, guessCount: number): string {
-  const lines = [`Woku #${dayIndex + 1}`];
-  if (status === 'won') {
-    lines.push(`Solved in ${formatTime(elapsed)}${guessCount > 0 ? ` (${guessCount} guess)` : ''}`);
-  } else {
-    lines.push('Did not solve');
-  }
-  lines.push('');
-  lines.push(`Play at ${window.location.origin}/`);
-  return lines.join('\n');
-}
-
-export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, onClose }: GameOverModalProps) {
+export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, shareText, stats, isArchive, onClose }: GameOverModalProps) {
   const [countdown, setCountdown] = useState(getSecondsUntilMidnight);
   const [copied, setCopied] = useState(false);
   const shareRef = useRef<HTMLButtonElement>(null);
@@ -54,14 +42,15 @@ export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, onC
   }, [onClose]);
 
   useEffect(() => {
+    if (isArchive) return;
     const interval = setInterval(() => {
       setCountdown(getSecondsUntilMidnight());
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isArchive]);
 
   const handleShare = async () => {
-    const text = buildShareText(status, dayIndex, elapsed, guessCount);
+    const text = shareText;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -89,6 +78,7 @@ export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, onC
         <h2 id="game-over-title" className="text-2xl font-bold">
           {status === 'won' ? 'You Won!' : 'Game Over'}
         </h2>
+        {isArchive && <p className="text-xs text-slate-400 -mt-2">Archive puzzle #{dayIndex + 1}</p>}
         <p className="text-slate-600">
           The word was{' '}
           <span className="font-bold text-slate-800 uppercase tracking-wider">{word}</span>
@@ -102,6 +92,12 @@ export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, onC
           </p>
         )}
 
+        {stats && <StatsRow stats={stats} />}
+
+        <pre className="text-left inline-block text-sm leading-snug bg-slate-50 rounded-xl px-4 py-3 font-sans whitespace-pre-wrap">
+          {shareText.split('\n\n')[0]}
+        </pre>
+
         <button
           ref={shareRef}
           onClick={handleShare}
@@ -110,12 +106,14 @@ export function GameOverModal({ status, word, elapsed, guessCount, dayIndex, onC
           {copied ? 'Copied!' : 'Share Result'}
         </button>
 
-        <div className="pt-2">
-          <p className="text-xs text-slate-400">Next puzzle in</p>
-          <p className="text-lg font-mono font-semibold text-slate-700 tabular-nums">
-            {formatCountdown(countdown)}
-          </p>
-        </div>
+        {!isArchive && (
+          <div className="pt-2">
+            <p className="text-xs text-slate-400">Next puzzle in</p>
+            <p className="text-lg font-mono font-semibold text-slate-700 tabular-nums">
+              {formatCountdown(countdown)}
+            </p>
+          </div>
+        )}
 
         <button
           onClick={onClose}

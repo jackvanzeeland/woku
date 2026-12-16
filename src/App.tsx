@@ -8,12 +8,24 @@ import { WordGuess } from './components/WordGuess';
 import { Header } from './components/Header';
 import { GameOverModal } from './components/GameOverModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
+import { StatsModal } from './components/StatsModal';
+import { ArchiveModal } from './components/ArchiveModal';
+import { getDateForDay, getDayIndex } from './lib/daily';
+import { computeStats, loadHistory, withResult } from './lib/history';
+import { buildShareText } from './lib/share';
 
-function App() {
+interface GameProps {
+  day: number;
+  todayIndex: number;
+  isArchive: boolean;
+  onPickDay: (dayIndex: number) => void;
+}
+
+function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
   const {
-    state, elapsed, errors, selectCell, deselectCell, placeSymbol, clearCell,
+    state, elapsed, result, errors, selectCell, deselectCell, placeSymbol, clearCell,
     guessWord, isValidWord, toggleNotesMode, startGame, undo, autoNotes, validate, canUndo,
-  } = useGameState();
+  } = useGameState(day, isArchive);
   const { puzzle, playerGrid, selectedCell, guesses, gameStatus, notes, notesMode, autoNotesActive, validationErrors, dayIndex } = state;
 
   const [showHelp, setShowHelp] = useState(() => {
@@ -23,14 +35,29 @@ function App() {
     }
     return false;
   });
-  const [showGameOver, setShowGameOver] = useState(false);
+  const [gameOverDismissed, setGameOverDismissed] = useState(false);
+  const showGameOver = (gameStatus === 'won' || gameStatus === 'lost') && !gameOverDismissed;
+  const [showStats, setShowStats] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
 
-  // Show game over modal when game ends
-  useEffect(() => {
-    if (gameStatus === 'won' || gameStatus === 'lost') {
-      setShowGameOver(true);
-    }
-  }, [gameStatus]);
+  const stats = useMemo(
+    () => computeStats(withResult(loadHistory(), dayIndex, isArchive ? null : result), todayIndex),
+    [dayIndex, isArchive, result, todayIndex]
+  );
+
+  const shareText = useMemo(() => {
+    if (!puzzle || !result) return '';
+    return buildShareText({
+      status: result.status,
+      dayIndex,
+      elapsed: result.time,
+      penalty: result.penalty,
+      puzzle,
+      playerGrid,
+      guessResult: guesses[0]?.result ?? null,
+      origin: window.location.origin,
+    });
+  }, [puzzle, result, dayIndex, playerGrid, guesses]);
 
   const givenMask = useMemo(() => {
     if (!puzzle) return [];
@@ -139,7 +166,7 @@ function App() {
 
     const handler = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return;
-      if (showHelp || showGameOver) return;
+      if (showHelp || showGameOver || showStats || showArchive) return;
 
       if (e.key === 'N' && e.shiftKey) {
         e.preventDefault();
@@ -200,7 +227,7 @@ function App() {
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [puzzle, gameStatus, selectedCell, playerGrid, selectCell, deselectCell, placeSymbol, clearCell, toggleNotesMode, undo, showHelp, showGameOver]);
+  }, [puzzle, gameStatus, selectedCell, playerGrid, selectCell, deselectCell, placeSymbol, clearCell, toggleNotesMode, undo, showHelp, showGameOver, showStats, showArchive]);
 
   if (!puzzle) return null;
 
@@ -213,7 +240,18 @@ function App() {
 
       {/* Center game column */}
       <div className="w-full lg:w-[80%] p-4 flex flex-col items-center gap-4">
-        <Header elapsed={elapsed} dayIndex={dayIndex} penalty={state.penalty} filledCount={filledCount} onHelpClick={() => setShowHelp(true)} />
+        <Header elapsed={elapsed} dayIndex={dayIndex} penalty={state.penalty} filledCount={filledCount} onHelpClick={() => setShowHelp(true)} onStatsClick={() => setShowStats(true)} onArchiveClick={() => setShowArchive(true)} />
+
+        {isArchive && (
+          <div className="w-full max-w-[500px] flex items-center justify-between gap-2 rounded-xl bg-indigo-50 px-4 py-2 text-sm text-indigo-800">
+            <span>
+              Archive: {getDateForDay(dayIndex).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+            </span>
+            <button onClick={() => onPickDay(todayIndex)} className="font-semibold hover:text-indigo-600 transition-colors">
+              Back to today
+            </button>
+          </div>
+        )}
 
         <div className="relative w-full max-w-[500px]">
           {isIdle && (
@@ -330,17 +368,35 @@ function App() {
             elapsed={elapsed}
             guessCount={guesses.length}
             dayIndex={dayIndex}
-            onClose={() => setShowGameOver(false)}
+            shareText={shareText}
+            stats={isArchive ? null : stats}
+            isArchive={isArchive}
+            onClose={() => setGameOverDismissed(true)}
           />
         )}
 
         {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
+        {showStats && <StatsModal stats={computeStats(loadHistory(), todayIndex)} onClose={() => setShowStats(false)} />}
+        {showArchive && (
+          <ArchiveModal
+            todayIndex={todayIndex}
+            onPick={(picked) => { setShowArchive(false); onPickDay(picked); }}
+            onClose={() => setShowArchive(false)}
+          />
+        )}
       </div>
 
       {/* Right sidebar — hidden on mobile */}
       <div className="hidden lg:block w-[10%]" />
     </div>
   );
+}
+
+function App() {
+  const [todayIndex] = useState(() => getDayIndex());
+  const [day, setDay] = useState(todayIndex);
+  // Keying on the day gives each puzzle a fresh game state instead of patching the old one.
+  return <Game key={day} day={day} todayIndex={todayIndex} isArchive={day !== todayIndex} onPickDay={setDay} />;
 }
 
 export default App;
