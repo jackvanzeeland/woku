@@ -21,9 +21,15 @@ export function getDayIndex(now: Date = new Date()): number {
   return Math.max(0, Math.round((today.getTime() - release.getTime()) / (1000 * 60 * 60 * 24)));
 }
 
+/** Local calendar date of a puzzle number (0-based) */
+export function getDateForDay(dayIndex: number): Date {
+  const date = new Date(RELEASE_DATE + 'T00:00:00');
+  date.setDate(date.getDate() + dayIndex);
+  return date;
+}
+
 /** Deterministic daily word from shuffled word list */
-export function getDailyWord(): string {
-  const dayIndex = getDayIndex();
+export function getDailyWord(dayIndex: number = getDayIndex()): string {
   // Use a fixed seed to shuffle the word list deterministically
   const rng = mulberry32(123456789);
   const shuffled = [...(words as string[])];
@@ -35,8 +41,7 @@ export function getDailyWord(): string {
 }
 
 /** Deterministic seed for puzzle generation for today's puzzle */
-export function getDailySeed(): number {
-  const dayIndex = getDayIndex();
+export function getDailySeed(dayIndex: number = getDayIndex()): number {
   // Combine day index with a fixed salt for puzzle generation
   return (dayIndex * 2654435761 + 987654321) >>> 0;
 }
