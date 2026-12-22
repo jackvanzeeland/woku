@@ -4,7 +4,7 @@ import { GRID_SIZE, BOX_SIZE, MAX_GUESSES, GIVENS_MIN, GIVENS_MAX } from '../lib
 import { generatePuzzle } from '../engine/sudoku-generator';
 import { evaluateGuess } from '../engine/wordle';
 import { getDailyWord, getDailySeed, getDayIndex, createSeededRng } from '../lib/daily';
-import { recordResult, type DayResult } from '../lib/history';
+import { loadHistory, recordResult, type DayResult } from '../lib/history';
 import words from '../../words.json';
 
 const STORAGE_KEY = 'woku-game-state';
@@ -174,7 +174,7 @@ function clearSymbolFromPeerNotes(notes: SymbolId[][][], r: number, c: number, s
   return newNotes;
 }
 
-function computeAllNotes(playerGrid: (SymbolId | null)[][], puzzle: Puzzle): SymbolId[][][] {
+function computeAllNotes(playerGrid: (SymbolId | null)[][], puzzle: Puzzle, erased?: SymbolId[][][]): SymbolId[][][] {
   const notes = createEmptyNotes();
   for (let r = 0; r < GRID_SIZE; r++) {
     for (let c = 0; c < GRID_SIZE; c++) {
@@ -196,7 +196,7 @@ function computeAllNotes(playerGrid: (SymbolId | null)[][], puzzle: Puzzle): Sym
           if (v) used.add(v);
         }
       }
-      notes[r][c] = puzzle.symbolIds.filter((s) => !used.has(s));
+      notes[r][c] = puzzle.symbolIds.filter((s) => !used.has(s) && !erased?.[r][c].includes(s));
     }
   }
   return notes;
@@ -205,7 +205,7 @@ function computeAllNotes(playerGrid: (SymbolId | null)[][], puzzle: Puzzle): Sym
 // Undo history stored outside reducer to avoid serializing in state
 let undoStack: GameState[] = [];
 
-function reducer(state: GameState, action: Action): GameState {
+export function reducer(state: GameState, action: Action): GameState {
   switch (action.type) {
     case 'NEW_GAME':
       undoStack = [];
@@ -224,8 +224,11 @@ function reducer(state: GameState, action: Action): GameState {
       };
 
     case 'UNDO': {
+      if (state.gameStatus !== 'playing') return state;
       const prev = undoStack.pop();
-      return prev ?? state;
+      if (!prev) return state;
+      // Undo takes back the move, not the time it cost.
+      return { ...prev, penalty: state.penalty, penalized: state.penalized, autoNotesPaid: state.autoNotesPaid };
     }
 
     case 'SELECT_CELL': {
@@ -243,6 +246,8 @@ function reducer(state: GameState, action: Action): GameState {
       if (state.gameStatus !== 'playing' || !state.selectedCell || !state.puzzle) return state;
       const [r, c] = state.selectedCell;
       if (state.puzzle.grid[r][c].isGiven) return state;
+      // The same letter again changes nothing, so it can't cost anything either.
+      if (!state.notesMode && state.playerGrid[r][c] === action.symbolId) return state;
 
       // Save undo snapshot before mutation
       undoStack.push(state);
@@ -252,12 +257,15 @@ function reducer(state: GameState, action: Action): GameState {
         const newNotes = state.notes.map((row) => row.map((cell) => [...cell]));
         const cellNotes = newNotes[r][c];
         const idx = cellNotes.indexOf(action.symbolId);
+        const erasedNotes = (state.erasedNotes ?? createEmptyNotes()).map((row) => row.map((cell) => [...cell]));
         if (idx >= 0) {
           cellNotes.splice(idx, 1);
+          if (state.autoNotesActive) erasedNotes[r][c].push(action.symbolId);
         } else {
           cellNotes.push(action.symbolId);
+          erasedNotes[r][c] = erasedNotes[r][c].filter((s) => s !== action.symbolId);
         }
-        return { ...state, notes: newNotes };
+        return { ...state, notes: newNotes, erasedNotes };
       }
 
       const newGrid = state.playerGrid.map((row) => [...row]);
@@ -265,7 +273,7 @@ function reducer(state: GameState, action: Action): GameState {
 
       let newNotes: SymbolId[][][];
       if (state.autoNotesActive) {
-        newNotes = computeAllNotes(newGrid, state.puzzle);
+        newNotes = computeAllNotes(newGrid, state.puzzle, state.erasedNotes);
       } else {
         newNotes = state.notes.map((row) => row.map((cell) => [...cell]));
         newNotes[r][c] = [];
@@ -294,7 +302,15 @@ function reducer(state: GameState, action: Action): GameState {
       if ((inKeyRow || inKeyCol) && action.symbolId !== state.puzzle.solution[r][c]) {
         const penaltyErrors = newValidationErrors.map((row) => [...row]);
         penaltyErrors[r][c] = true;
-        return { ...newState, validationErrors: penaltyErrors, penalty: state.penalty + 60 };
+        const key = `${r},${c},${action.symbolId}`;
+        const penalized = state.penalized ?? [];
+        if (penalized.includes(key)) return { ...newState, validationErrors: penaltyErrors };
+        return {
+          ...newState,
+          validationErrors: penaltyErrors,
+          penalty: state.penalty + 60,
+          penalized: [...penalized, key],
+        };
       }
 
       return newState;
@@ -314,7 +330,7 @@ function reducer(state: GameState, action: Action): GameState {
 
       let newNotes: SymbolId[][][];
       if (state.autoNotesActive) {
-        newNotes = computeAllNotes(newGrid, state.puzzle);
+        newNotes = computeAllNotes(newGrid, state.puzzle, state.erasedNotes);
       } else {
         newNotes = state.notes.map((row) => row.map((cell) => [...cell]));
         newNotes[r][c] = [];
@@ -338,7 +354,7 @@ function reducer(state: GameState, action: Action): GameState {
       if (undoStack.length > MAX_UNDO) undoStack.shift();
 
       const newNotes = computeAllNotes(state.playerGrid, state.puzzle);
-      return { ...state, notes: newNotes, penalty: state.penalty + 600, autoNotesActive: true };
+      return { ...state, notes: newNotes, penalty: state.penalty + (state.autoNotesPaid ? 0 : 600), autoNotesActive: true, autoNotesPaid: true };
     }
 
     case 'VALIDATE': {
@@ -425,17 +441,53 @@ function useTimer(gameStatus: string, startTime: number, initialSeconds: number)
   return elapsed;
 }
 
-function storageKeyFor(dayIndex: number): string {
-  return dayIndex === getDayIndex() ? STORAGE_KEY : ARCHIVE_STORAGE_KEY;
+function storageKeyFor(isArchive: boolean): string {
+  return isArchive ? ARCHIVE_STORAGE_KEY : STORAGE_KEY;
 }
 
-function loadOrCreateGame(dayIndex: number): GameState {
-  undoStack = [];
+function readSaved(key: string): GameState | null {
   try {
-    const saved = localStorage.getItem(storageKeyFor(dayIndex));
-    if (saved) {
-      const parsed = JSON.parse(saved) as GameState;
-      if (parsed.puzzle && parsed.dayIndex === dayIndex) {
+    const parsed = JSON.parse(localStorage.getItem(key) ?? 'null') as GameState | null;
+    return parsed?.puzzle ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The past puzzle started but not finished on this device, if there is one. */
+export function getUnfinishedPastDay(todayIndex: number = getDayIndex()): number | null {
+  const archived = readSaved(ARCHIVE_STORAGE_KEY);
+  if (archived?.gameStatus === 'playing') return archived.dayIndex;
+  // A daily puzzle whose day has passed, until today's puzzle takes its slot.
+  const daily = readSaved(STORAGE_KEY);
+  if (daily?.gameStatus === 'playing' && daily.dayIndex < todayIndex) return daily.dayIndex;
+  return null;
+}
+
+/** The new day's puzzle takes the daily slot, so an unfinished one moves to Past Puzzles. */
+function keepUnfinishedDaily(dayIndex: number) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const daily = readSaved(STORAGE_KEY);
+    if (!raw || daily?.gameStatus !== 'playing' || daily.dayIndex >= dayIndex) return;
+    if (readSaved(ARCHIVE_STORAGE_KEY)?.gameStatus === 'playing') return;
+    // Already finished from Past Puzzles.
+    if (loadHistory()[daily.dayIndex]) return;
+    localStorage.setItem(ARCHIVE_STORAGE_KEY, raw);
+  } catch { /* ignore */ }
+}
+
+export function loadOrCreateGame({ dayIndex, isArchive }: { dayIndex: number; isArchive: boolean }): GameState {
+  undoStack = [];
+  if (!isArchive) keepUnfinishedDaily(dayIndex);
+  try {
+    let parsed = readSaved(storageKeyFor(isArchive));
+    if (isArchive && parsed?.dayIndex !== dayIndex) {
+      const daily = readSaved(STORAGE_KEY);
+      if (daily?.gameStatus === 'playing') parsed = daily;
+    }
+    if (parsed) {
+      if (parsed.dayIndex === dayIndex) {
         if (!parsed.notes) parsed.notes = createEmptyNotes();
         if (parsed.notesMode === undefined) parsed.notesMode = false;
         if (parsed.penalty === undefined) parsed.penalty = 0;
@@ -454,8 +506,9 @@ function loadOrCreateGame(dayIndex: number): GameState {
 }
 
 export function useGameState(dayIndex: number, isArchive: boolean) {
-  const [state, dispatch] = useReducer(reducer, dayIndex, loadOrCreateGame);
-  const storageKey = storageKeyFor(dayIndex);
+  const [state, dispatch] = useReducer(reducer, { dayIndex, isArchive }, loadOrCreateGame);
+  // Fixed when the puzzle is opened: playing past midnight mustn't switch slots.
+  const storageKey = storageKeyFor(isArchive);
 
   // Isolated timer — doesn't cause game state re-renders
   const baseElapsed = useTimer(state.gameStatus, state.startTime, state.baseElapsed ?? 0);
@@ -560,7 +613,7 @@ export function useGameState(dayIndex: number, isArchive: boolean) {
     dispatch({ type: 'VALIDATE' });
   }, []);
 
-  const canUndo = undoStack.length > 0;
+  const canUndo = state.gameStatus === 'playing' && undoStack.length > 0;
 
   return {
     state,

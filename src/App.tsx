@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { GRID_SIZE, MAX_GUESSES } from './lib/constants';
 import { symbolToId, buildSymbolDisplayMap } from './engine/symbols';
-import { useGameState } from './state/useGameState';
+import { getUnfinishedPastDay, useGameState } from './state/useGameState';
 import { Grid } from './components/Grid';
 import { SymbolPicker } from './components/SymbolPicker';
 import { WordGuess } from './components/WordGuess';
@@ -39,6 +39,12 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
   const showGameOver = (gameStatus === 'won' || gameStatus === 'lost') && !gameOverDismissed;
   const [showStats, setShowStats] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
+
+  // Nothing is lost by moving on from a puzzle that was never started.
+  const staleAndUnstarted = !isArchive && dayIndex !== todayIndex && gameStatus === 'idle';
+  useEffect(() => {
+    if (staleAndUnstarted) onPickDay(todayIndex);
+  }, [staleAndUnstarted, onPickDay, todayIndex]);
 
   const stats = useMemo(
     () => computeStats(withResult(loadHistory(), dayIndex, isArchive ? null : result), todayIndex),
@@ -242,6 +248,15 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
       <div className="w-full lg:w-[80%] p-4 flex flex-col items-center gap-4">
         <Header elapsed={elapsed} dayIndex={dayIndex} penalty={state.penalty} filledCount={filledCount} onHelpClick={() => setShowHelp(true)} onStatsClick={() => setShowStats(true)} onArchiveClick={() => setShowArchive(true)} />
 
+        {!isArchive && dayIndex !== todayIndex && (
+          <div className="w-full max-w-[500px] flex items-center justify-between gap-2 rounded-xl bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+            <span>A new puzzle is ready.</span>
+            <button onClick={() => onPickDay(todayIndex)} className="font-semibold hover:text-emerald-600 transition-colors">
+              Play today's
+            </button>
+          </div>
+        )}
+
         {isArchive && (
           <div className="w-full max-w-[500px] flex items-center justify-between gap-2 rounded-xl bg-indigo-50 px-4 py-2 text-sm text-indigo-800">
             <span>
@@ -326,7 +341,7 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            {autoNotesActive ? 'Auto Notes ON' : <>Auto Notes <span className="text-red-400 text-xs">(+10:00)</span></>}
+            {autoNotesActive ? 'Auto Notes ON' : <>Auto Notes {!state.autoNotesPaid && <span className="text-red-400 text-xs">(+10:00)</span>}</>}
           </button>
           <button
             onClick={validate}
@@ -380,7 +395,11 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
         {showArchive && (
           <ArchiveModal
             todayIndex={todayIndex}
-            onPick={(picked) => { setShowArchive(false); onPickDay(picked); }}
+            unfinishedDay={gameStatus === 'playing' && dayIndex !== todayIndex ? dayIndex : getUnfinishedPastDay(todayIndex)}
+            onPick={(picked) => {
+              setShowArchive(false);
+              if (picked !== dayIndex || gameStatus !== 'playing') onPickDay(picked);
+            }}
             onClose={() => setShowArchive(false)}
           />
         )}
@@ -393,10 +412,40 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
 }
 
 function App() {
-  const [todayIndex] = useState(() => getDayIndex());
-  const [day, setDay] = useState(todayIndex);
-  // Keying on the day gives each puzzle a fresh game state instead of patching the old one.
-  return <Game key={day} day={day} todayIndex={todayIndex} isArchive={day !== todayIndex} onPickDay={setDay} />;
+  const [todayIndex, setTodayIndex] = useState(() => getDayIndex());
+  // Whether it's an archive play is settled when the puzzle is opened, so the
+  // daily one still counts for its day when it's finished after midnight.
+  const [open, setOpen] = useState({ day: todayIndex, isArchive: false });
+
+  // An installed app can stay open for days, so notice when the date changes.
+  useEffect(() => {
+    const check = () => setTodayIndex(getDayIndex());
+    const id = setInterval(check, 30_000);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', check);
+    };
+  }, []);
+
+  const pickDay = useCallback((day: number) => {
+    const today = getDayIndex();
+    setTodayIndex(today);
+    setOpen({ day, isArchive: day !== today });
+  }, []);
+
+  // Keying on the puzzle gives each one a fresh game state instead of patching the old one.
+  return (
+    <Game
+      key={`${open.day}-${open.isArchive}`}
+      day={open.day}
+      todayIndex={todayIndex}
+      isArchive={open.isArchive}
+      onPickDay={pickDay}
+    />
+  );
 }
 
 export default App;

@@ -48,5 +48,11 @@ export interface GameState {
   penalty: number;
   autoNotesActive: boolean;
   validationErrors: boolean[][];
+  /** Notes taken out by hand while Auto Notes is on, so it doesn't put them back */
+  erasedNotes?: SymbolId[][][];
+  /** Auto Notes has been paid for, so turning it back on after an undo is free */
+  autoNotesPaid?: boolean;
+  /** Wrong letters in the word line already penalized, as "row,col,symbol" */
+  penalized?: string[];
   dayIndex: number;
 }

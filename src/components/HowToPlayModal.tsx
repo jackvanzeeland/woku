@@ -51,6 +51,7 @@ export function HowToPlayModal({ onClose }: HowToPlayModalProps) {
               The word is hidden in one <span className="bg-violet-100 px-1 rounded">highlighted row or column</span>.
               Fill in that row/column correctly to win, or type your guess below the grid.
               You only get <strong>1 guess</strong>, so make it count!
+              A wrong letter in that row/column is marked right away and adds a <span className="text-red-500 font-medium">+1:00</span> penalty.
             </p>
           </div>
 
@@ -69,7 +70,7 @@ export function HowToPlayModal({ onClose }: HowToPlayModalProps) {
           <div>
             <h3 className="font-semibold text-slate-700 mb-1">Tools & Penalties</h3>
             <p>
-              Two optional tools add time penalties to your solve:
+              Two optional tools also add time to your solve. Undo takes back a move, but not its penalty:
             </p>
             <ul className="space-y-1 ml-4 list-disc mt-1">
               <li><strong>Auto Notes</strong> fills in all possible pencil marks automatically (<span className="text-red-500 font-medium">+10:00</span> penalty)</li>
