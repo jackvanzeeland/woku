@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getDateForDay } from '../lib/daily';
 import { formatTime, loadHistory } from '../lib/history';
 
 interface ArchiveModalProps {
   todayIndex: number;
+  /** A past puzzle started but not finished; opening another one replaces it */
+  unfinishedDay: number | null;
   onPick: (dayIndex: number) => void;
   onClose: () => void;
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
-export function ArchiveModal({ todayIndex, onPick, onClose }: ArchiveModalProps) {
+export function ArchiveModal({ todayIndex, unfinishedDay, onPick, onClose }: ArchiveModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const history = useMemo(() => loadHistory(), []);
+  const [replacingWith, setReplacingWith] = useState<number | null>(null);
   const days = useMemo(
     () => Array.from({ length: todayIndex }, (_, i) => todayIndex - 1 - i),
     [todayIndex]
@@ -47,7 +50,7 @@ export function ArchiveModal({ todayIndex, onPick, onClose }: ArchiveModalProps)
               return (
                 <li key={day}>
                   <button
-                    onClick={() => onPick(day)}
+                    onClick={() => (unfinishedDay !== null && unfinishedDay !== day ? setReplacingWith(day) : onPick(day))}
                     className="w-full flex items-center justify-between px-2 py-2.5 text-left rounded-lg hover:bg-slate-50 transition-colors"
                   >
                     <span>
@@ -55,15 +58,37 @@ export function ArchiveModal({ todayIndex, onPick, onClose }: ArchiveModalProps)
                       <span className="ml-2 text-sm text-slate-500">{dateFormat.format(getDateForDay(day))}</span>
                     </span>
                     <span className="text-sm tabular-nums">
-                      {result?.status === 'won' && <span className="text-emerald-600">✓ {formatTime(result.time)}</span>}
-                      {result?.status === 'lost' && <span className="text-red-400">✗</span>}
-                      {!result && <span className="text-indigo-500">Play</span>}
+                      {day === unfinishedDay && <span className="text-amber-700">Continue</span>}
+                      {day !== unfinishedDay && result?.status === 'won' && <span className="text-emerald-600">✓ {formatTime(result.time)}</span>}
+                      {day !== unfinishedDay && result?.status === 'lost' && <span className="text-red-400">✗</span>}
+                      {day !== unfinishedDay && !result && <span className="text-indigo-500">Play</span>}
                     </span>
                   </button>
                 </li>
               );
             })}
           </ul>
+        )}
+        {replacingWith !== null && unfinishedDay !== null && (
+          <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
+            <p>
+              You haven't finished #{unfinishedDay + 1}. Opening #{replacingWith + 1} replaces it, and your progress there is lost.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => onPick(unfinishedDay)}
+                className="flex-1 py-2 bg-white text-amber-900 rounded-lg font-semibold hover:bg-amber-100 transition-colors"
+              >
+                Continue #{unfinishedDay + 1}
+              </button>
+              <button
+                onClick={() => onPick(replacingWith)}
+                className="flex-1 py-2 bg-amber-200 text-amber-900 rounded-lg font-semibold hover:bg-amber-300 transition-colors"
+              >
+                Open #{replacingWith + 1}
+              </button>
+            </div>
+          </div>
         )}
         <button
           ref={closeRef}
