@@ -97,3 +97,76 @@ test('it does not replace a past puzzle already in progress', () => {
   loadOrCreateGame({ dayIndex: 6, isArchive: false });
   assert.equal(getUnfinishedPastDay(6), 2);
 });
+
+/** A game with an empty word line cell whose answer is the second copy of a letter. */
+function secondCopyCell() {
+  for (let day = 0; day < 60; day++) {
+    const state = start(day);
+    const { grid, solution, wordRow, wordCol } = state.puzzle;
+    for (let i = 0; i < 9; i++) {
+      const [r, c] = wordRow !== null ? [wordRow, i] : [i, wordCol];
+      const right = solution[r][c];
+      if (!grid[r][c].isGiven && right.endsWith('_2')) {
+        return { state: select(state, { r, c }), r, c, right, letter: right[0], first: `${right[0]}_1` };
+      }
+    }
+  }
+}
+const type = (state, letter) => reducer(state, { type: 'TYPE_LETTER', letter });
+const settle = (state) => reducer(state, { type: 'COMMIT_PENDING' });
+
+test('typing a repeated letter twice for its second copy does not charge for the first', () => {
+  const { state, r, c, right, letter } = secondCopyCell();
+  const done = settle(type(type(state, letter), letter));
+  assert.equal(done.playerGrid[r][c], right);
+  assert.equal(done.penalty, 0);
+  assert.equal(done.pending, null);
+});
+
+test('a repeated letter left alone counts, by waiting or by moving on', () => {
+  const { state, r, c, letter, first } = secondCopyCell();
+  const typed = type(state, letter);
+  assert.equal(typed.playerGrid[r][c], null);
+  assert.equal(typed.penalty, 0);
+  for (const done of [settle(typed), select(typed, { r: 8 - r, c }), select(typed, { r, c: 8 - c })]) {
+    assert.equal(done.playerGrid[r][c], first);
+    assert.equal(done.penalty, 60);
+  }
+  assert.deepEqual(select(typed, { r: 0, c: 0 }).selectedCell, [0, 0]);
+});
+
+test('undo, clear or another letter drops a letter that has not counted', () => {
+  const { state, r, c, letter, right } = secondCopyCell();
+  const typed = type(state, letter);
+  for (const type of ['UNDO', 'CLEAR_CELL']) {
+    const done = reducer(typed, { type });
+    assert.equal(done.playerGrid[r][c], null);
+    assert.equal(done.pending, null);
+    assert.equal(done.penalty, 0);
+  }
+  const placed = place(typed, right);
+  assert.equal(placed.playerGrid[r][c], right);
+  assert.equal(placed.penalty, 0);
+});
+
+test('typing past the last copy clears the cell', () => {
+  const { state, r, c, right, letter } = secondCopyCell();
+  const copies = state.puzzle.symbols.filter((s) => s.letter === letter).length;
+  let typed = state;
+  for (let i = 0; i <= copies; i++) typed = type(typed, letter);
+  assert.equal(typed.pending, null);
+  assert.equal(typed.playerGrid[r][c], null);
+
+  typed = place(state, right);
+  for (let i = 1; i < copies; i++) typed = type(typed, letter);
+  assert.equal(settle(typed).playerGrid[r][c] === null, copies === 2);
+});
+
+test('outside the word line, and in notes, a typed letter counts at once', () => {
+  const { state, letter, first, r, c } = secondCopyCell();
+  const cell = emptyCell(state, false);
+  assert.equal(type(select(state, cell), letter).playerGrid[cell.r][cell.c], first);
+  const noted = type(reducer(state, { type: 'TOGGLE_NOTES_MODE' }), letter);
+  assert.deepEqual(noted.notes[r][c], [first]);
+  assert.equal(noted.penalty, 0);
+});

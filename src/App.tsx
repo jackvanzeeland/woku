@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { GRID_SIZE, MAX_GUESSES } from './lib/constants';
-import { symbolToId, buildSymbolDisplayMap } from './engine/symbols';
+import { buildSymbolDisplayMap } from './engine/symbols';
 import { getUnfinishedPastDay, useGameState } from './state/useGameState';
 import { Grid } from './components/Grid';
 import { SymbolPicker } from './components/SymbolPicker';
@@ -23,10 +23,10 @@ interface GameProps {
 
 function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
   const {
-    state, elapsed, result, errors, selectCell, deselectCell, placeSymbol, clearCell,
+    state, elapsed, result, errors, selectCell, deselectCell, placeSymbol, typeLetter, clearCell,
     guessWord, isValidWord, toggleNotesMode, startGame, undo, autoNotes, validate, canUndo,
   } = useGameState(day, isArchive);
-  const { puzzle, playerGrid, selectedCell, guesses, gameStatus, notes, notesMode, autoNotesActive, validationErrors, dayIndex } = state;
+  const { puzzle, playerGrid, selectedCell, guesses, gameStatus, notes, notesMode, autoNotesActive, validationErrors, dayIndex, pending } = state;
 
   const [showHelp, setShowHelp] = useState(() => {
     if (!localStorage.getItem('woku-first-visit')) {
@@ -108,6 +108,14 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
     }
     return set;
   }, [puzzle, gameStatus, playerGrid]);
+
+  // A typed letter shows right away, before it counts
+  const shownGrid = useMemo(() => {
+    if (!pending) return playerGrid;
+    const shown = playerGrid.map((row) => [...row]);
+    shown[pending.row][pending.col] = pending.symbolId;
+    return shown;
+  }, [playerGrid, pending]);
 
   // Subtle hint showing which row/col contains the word
   const wordHintCells = useMemo(() => {
@@ -213,27 +221,13 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
 
       const letter = e.key.toLowerCase();
       if (/^[a-z]$/.test(letter)) {
-        const matching = puzzle.symbols
-          .filter((s) => s.letter === letter)
-          .map((s) => symbolToId(s));
-        if (matching.length === 0) return;
-
-        if (selectedCell) {
-          const currentVal = playerGrid[selectedCell[0]][selectedCell[1]];
-          const currentIdx = currentVal ? matching.indexOf(currentVal) : -1;
-          const nextIdx = (currentIdx + 1) % (matching.length + 1);
-          if (nextIdx === matching.length) {
-            clearCell();
-          } else {
-            placeSymbol(matching[nextIdx]);
-          }
-        }
+        typeLetter(letter);
       }
     };
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [puzzle, gameStatus, selectedCell, playerGrid, selectCell, deselectCell, placeSymbol, clearCell, toggleNotesMode, undo, showHelp, showGameOver, showStats, showArchive]);
+  }, [puzzle, gameStatus, selectedCell, selectCell, deselectCell, typeLetter, clearCell, toggleNotesMode, undo, showHelp, showGameOver, showStats, showArchive]);
 
   if (!puzzle) return null;
 
@@ -293,7 +287,7 @@ function Game({ day, todayIndex, isArchive, onPickDay }: GameProps) {
           )}
           <div className={isIdle ? 'blur-sm pointer-events-none select-none' : ''}>
             <Grid
-              playerGrid={playerGrid}
+              playerGrid={shownGrid}
               givenMask={givenMask}
               errors={errors}
               selectedCell={selectedCell}

@@ -59,6 +59,7 @@ export function HowToPlayModal({ onClose }: HowToPlayModalProps) {
             <h3 className="font-semibold text-slate-700 mb-1">Controls</h3>
             <ul className="space-y-1 ml-4 list-disc">
               <li>Click a cell, then tap a letter to place it</li>
+              <li>On a keyboard, type the letter. For a repeated letter, type it again for the next copy; you have a moment before it counts</li>
               <li><strong>Arrow keys</strong> to navigate</li>
               <li><strong>Backspace</strong> to clear a cell</li>
               <li><strong>Shift+N</strong> to toggle pencil notes</li>
