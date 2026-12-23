@@ -54,5 +54,7 @@ export interface GameState {
   autoNotesPaid?: boolean;
   /** Wrong letters in the word line already penalized, as "row,col,symbol" */
   penalized?: string[];
+  /** A letter typed in the word line that hasn't counted yet, see TYPE_LETTER */
+  pending?: { row: number; col: number; symbolId: SymbolId } | null;
   dayIndex: number;
 }

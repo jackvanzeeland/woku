@@ -3,6 +3,7 @@ import type { GameState, SymbolId, WordGuessEntry, Puzzle } from '../lib/types';
 import { GRID_SIZE, BOX_SIZE, MAX_GUESSES, GIVENS_MIN, GIVENS_MAX } from '../lib/constants';
 import { generatePuzzle } from '../engine/sudoku-generator';
 import { evaluateGuess } from '../engine/wordle';
+import { symbolToId } from '../engine/symbols';
 import { getDailyWord, getDailySeed, getDayIndex, createSeededRng } from '../lib/daily';
 import { loadHistory, recordResult, type DayResult } from '../lib/history';
 import words from '../../words.json';
@@ -11,6 +12,8 @@ const STORAGE_KEY = 'woku-game-state';
 // One slot for archive play keeps today's saved game untouched while browsing old puzzles.
 const ARCHIVE_STORAGE_KEY = 'woku-archive-state';
 const MAX_UNDO = 50;
+/** How long a repeated letter typed in the word line can still be changed before it counts. */
+export const PENDING_MS = 800;
 
 // Pre-compute a Set for fast word validation
 const wordSet = new Set((words as string[]).map((w) => w.toLowerCase()));
@@ -20,6 +23,8 @@ type Action =
   | { type: 'START_GAME' }
   | { type: 'SELECT_CELL'; row: number; col: number }
   | { type: 'PLACE_SYMBOL'; symbolId: SymbolId }
+  | { type: 'TYPE_LETTER'; letter: string }
+  | { type: 'COMMIT_PENDING' }
   | { type: 'CLEAR_CELL' }
   | { type: 'GUESS_WORD'; word: string }
   | { type: 'TOGGLE_NOTES_MODE' }
@@ -202,11 +207,57 @@ function computeAllNotes(playerGrid: (SymbolId | null)[][], puzzle: Puzzle, eras
   return notes;
 }
 
+/**
+ * A letter typed on the keyboard. Typing a repeated letter again moves on to
+ * its next copy, then clears the cell. In the word line a wrong letter costs a
+ * minute, so there it waits for PENDING_MS, or the next action, before it
+ * counts: the copies passed on the way are free.
+ */
+function typeLetter(state: GameState, letter: string): GameState {
+  if (state.gameStatus !== 'playing' || !state.selectedCell || !state.puzzle) return state;
+  const { puzzle } = state;
+  const [row, col] = state.selectedCell;
+  const copies = puzzle.symbols.filter((s) => s.letter === letter).map(symbolToId);
+  if (copies.length === 0 || puzzle.grid[row][col].isGiven) return state;
+
+  const placed = state.playerGrid[row][col];
+  const next = copies.indexOf(state.pending?.symbolId ?? placed ?? '') + 1;
+  if (next === copies.length) {
+    return placed ? reducer(state, { type: 'CLEAR_CELL' }) : { ...state, pending: null };
+  }
+
+  const symbolId = copies[next];
+  const inWordLine = row === puzzle.wordRow || col === puzzle.wordCol;
+  if (inWordLine && copies.length > 1 && !state.notesMode) {
+    return { ...state, pending: { row, col, symbolId } };
+  }
+  return reducer(state, { type: 'PLACE_SYMBOL', symbolId });
+}
+
 // Undo history stored outside reducer to avoid serializing in state
 let undoStack: GameState[] = [];
 
-export function reducer(state: GameState, action: Action): GameState {
+/** Settle a letter still waiting to count before anything else happens. */
+function settlePending(state: GameState, action: Action): GameState {
+  if (!state.pending) return state;
+  const settled = { ...state, pending: null };
+  // These replace the letter, so it never counts.
+  if (action.type === 'PLACE_SYMBOL' || action.type === 'CLEAR_CELL' || action.type === 'UNDO') return settled;
+  const { row, col, symbolId } = state.pending;
+  const placed = reducer({ ...settled, selectedCell: [row, col] }, { type: 'PLACE_SYMBOL', symbolId });
+  return { ...placed, selectedCell: state.selectedCell };
+}
+
+export function reducer(prevState: GameState, action: Action): GameState {
+  if (action.type === 'TYPE_LETTER') return typeLetter(prevState, action.letter);
+  const state = settlePending(prevState, action);
+  // Undo takes back a letter that hasn't counted yet, and nothing before it.
+  if (action.type === 'UNDO' && prevState.pending) return state;
+
   switch (action.type) {
+    case 'COMMIT_PENDING':
+      return state;
+
     case 'NEW_GAME':
       undoStack = [];
       return createNewGame(state.dayIndex);
@@ -581,6 +632,17 @@ export function useGameState(dayIndex: number, isArchive: boolean) {
     dispatch({ type: 'PLACE_SYMBOL', symbolId });
   }, []);
 
+  const typeLetter = useCallback((letter: string) => {
+    dispatch({ type: 'TYPE_LETTER', letter });
+  }, []);
+
+  const pending = state.pending;
+  useEffect(() => {
+    if (!pending) return;
+    const id = setTimeout(() => dispatch({ type: 'COMMIT_PENDING' }), PENDING_MS);
+    return () => clearTimeout(id);
+  }, [pending]);
+
   const clearCell = useCallback(() => {
     dispatch({ type: 'CLEAR_CELL' });
   }, []);
@@ -613,7 +675,7 @@ export function useGameState(dayIndex: number, isArchive: boolean) {
     dispatch({ type: 'VALIDATE' });
   }, []);
 
-  const canUndo = state.gameStatus === 'playing' && undoStack.length > 0;
+  const canUndo = state.gameStatus === 'playing' && (undoStack.length > 0 || !!state.pending);
 
   return {
     state,
@@ -623,6 +685,7 @@ export function useGameState(dayIndex: number, isArchive: boolean) {
     selectCell,
     deselectCell,
     placeSymbol,
+    typeLetter,
     clearCell,
     guessWord,
     isValidWord,
